@@ -14,10 +14,15 @@ from . import config as cfg
 log = logging.getLogger(__name__)
 
 VIDEO_EXT = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+BACKGROUND_EXT = VIDEO_EXT | IMAGE_EXT
 AUDIO_EXT = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac"}
 
-# Режимы, где видео занимает весь кадр (фон не нужен).
+# Кадр целиком заполняется основным видео (отдельный фон не нужен).
 FULL_FRAME = {"width", "crop"}
+# Современные системные стили: фоновый слой + видео в центре.
+CENTER_MODES = {"center_folder", "center_blur"}
+SPLIT_MODES = {"folder", "blur", "black"}
 
 
 def probe_duration(path: Path) -> float:
@@ -47,31 +52,39 @@ def probe_size(path: Path) -> tuple[int, int]:
 
 
 def list_backgrounds() -> list[Path]:
+    """Личные фоновые фото и видео; стартовый фон из репозитория тоже доступен."""
     folder = Path(cfg.BACKGROUND_DIR)
     if not folder.exists():
         return []
-    return sorted(p for p in folder.iterdir() if p.suffix.lower() in VIDEO_EXT)
+    return sorted(p for p in folder.iterdir() if p.suffix.lower() in BACKGROUND_EXT)
 
 
 def pick_backgrounds(total: float, rng: random.Random | None = None) -> list[dict]:
-    """Фрагменты фона общей длиной ровно total (склейка, если ролик короче)."""
-    if getattr(cfg, "BACKGROUND_MODE", "folder") in FULL_FRAME:
-        return []  # видео занимает весь кадр — отдельные файлы не нужны
-    if getattr(cfg, "BACKGROUND_MODE", "folder") != "folder":
-        return []  # размытое видео или чёрный фон — тоже не нужны
+    """Фрагменты личного фонового видео, если выбран стиль из папки."""
+    if getattr(cfg, "BACKGROUND_MODE", "folder") not in ("folder", "center_folder"):
+        return []  # для других стилей папка с личными фонами не нужна
     rng = rng or random
     files = list_backgrounds()
     if not files:
-        raise RuntimeError(f"В папке {cfg.BACKGROUND_DIR} нет фоновых видео")
+        if getattr(cfg, "BACKGROUND_MODE", "folder") == "center_folder":
+            bundled = Path(__file__).resolve().parents[1] / "backgrounds" / "default_background.jpg"
+            if bundled.exists():
+                files = [bundled]
+        if not files:
+            raise RuntimeError(f"В папке {cfg.BACKGROUND_DIR} нет фото или видео")
 
     frags, acc = [], 0.0
     while acc < total - 0.01:
         path = rng.choice(files)
-        duration = probe_duration(path)
-        take = min(duration, total - acc)
-        if take < 0.05:
-            break
-        start = rng.uniform(0.0, max(0.0, duration - take))
+        if path.suffix.lower() in IMAGE_EXT:
+            # Фото держим весь интервал — FFmpeg зациклит неподвижный кадр.
+            take, start = total - acc, 0.0
+        else:
+            duration = probe_duration(path)
+            take = min(duration, total - acc)
+            if take < 0.05:
+                break
+            start = rng.uniform(0.0, max(0.0, duration - take))
         frags.append({"path": str(path), "start": round(start, 3), "duration": round(take, 3)})
         acc += take
     return frags
@@ -277,9 +290,9 @@ def banner_scene(banner: Path, seconds: float, clip: Path, moment: float) -> Pat
 def caption_y(video_size: tuple[int, int] | None = None) -> int:
     """Где ставить субтитры: на стыке видео и нижней части кадра."""
     mode = getattr(cfg, "BACKGROUND_MODE", "folder")
-    if mode == "crop" or (video_size and min(video_size) <= 0):
+    if mode == "crop" or mode in CENTER_MODES or (video_size and min(video_size) <= 0):
         return int(cfg.HEIGHT * 0.82)
-    if mode in ("folder", "blur", "black"):
+    if mode in SPLIT_MODES:
         # Ровно стык: верхняя половина — видео, нижняя — фон.
         return int(round(cfg.HEIGHT * cfg.TOP_RATIO))
     if mode == "width" and video_size:
@@ -298,6 +311,28 @@ def _video_chain(label: str, start: float, end: float, top_h: int) -> str:
         f"trim=start={start:.3f}:end={end:.3f},setpts=PTS-STARTPTS,"
         f"scale={cfg.WIDTH}:{top_h}:force_original_aspect_ratio=increase,"
         f"crop={cfg.WIDTH}:{top_h},fps={cfg.FPS},setsar=1[{label}]"
+    )
+
+
+def _center_video_chain(source: str, start: float, end: float) -> str:
+    """Вписать исходное видео целиком в заданный размер и сдвиг центра."""
+    scale = min(1.0, max(0.35, float(getattr(cfg, "VIDEO_SCALE", 0.82))))
+    # scale — ширина центральной области в долях экрана. Высоту всегда
+    # рассчитываем по пропорциям исходника, чтобы вертикальный материал не
+    # искажался и не уменьшался неожиданно по высоте.
+    out_w = max(2, int(cfg.WIDTH * scale) // 2 * 2)
+    out_h = cfg.HEIGHT
+    offset_x = min(0.25, max(-0.25, float(getattr(cfg, "VIDEO_OFFSET_X", 0.0))))
+    offset_y = min(0.25, max(-0.25, float(getattr(cfg, "VIDEO_OFFSET_Y", 0.0))))
+    x = f"(W-w)/2{offset_x * cfg.WIDTH:+.1f}"
+    y = f"(H-h)/2{offset_y * cfg.HEIGHT:+.1f}"
+    # Масштабировать исходник по aspect ratio: вписываем оба измерения в рамку.
+    return (
+        f"{source}trim=start={start:.3f}:end={end:.3f},setpts=PTS-STARTPTS,"
+        f"scale=w='trunc(min({out_w}/iw,{out_h}/ih)*iw/2)*2':"
+        f"h='trunc(min({out_w}/iw,{out_h}/ih)*ih/2)*2':flags=lanczos,"
+        f"fps={cfg.FPS},setsar=1[center];"
+        f"[canvas][center]overlay=x='{x}':y='{y}':shortest=1[base]"
     )
 
 
@@ -345,7 +380,14 @@ def render_clip(job: dict) -> str:
 
     clip_index = add_input(clip)
     backgrounds = job.get("backgrounds") or []
-    bg_indexes = [add_input(frag["path"]) for frag in backgrounds]
+    bg_indexes = []
+    for frag in backgrounds:
+        bg_path = Path(frag["path"])
+        extra = ()
+        if bg_path.suffix.lower() in IMAGE_EXT:
+            extra = ("-loop", "1", "-framerate", str(cfg.FPS),
+                     "-t", f"{frag['duration']:.3f}")
+        bg_indexes.append(add_input(bg_path, extra))
     voice_path = job.get("voice_path")
     music_path = job.get("music_path")
     voice_index = add_input(voice_path) if voice_path else None
@@ -377,6 +419,40 @@ def render_clip(job: dict) -> str:
 
     if mode in FULL_FRAME:
         chains.append(_full_frame_chain(f"[{clip_index}:v]", start, end))
+    elif mode in CENTER_MODES:
+        if mode == "center_blur":
+            chains.append(
+                f"[{clip_index}:v]trim=start={start:.3f}:end={end:.3f},setpts=PTS-STARTPTS,"
+                f"scale={cfg.WIDTH}:{cfg.HEIGHT}:force_original_aspect_ratio=increase,"
+                f"crop={cfg.WIDTH}:{cfg.HEIGHT},boxblur=24:2,fps={cfg.FPS},setsar=1[canvas]"
+            )
+        else:
+            labels = []
+            for number, (index, frag) in enumerate(zip(bg_indexes, backgrounds), start=1):
+                f_start = frag["start"]
+                f_end = f_start + frag["duration"]
+                image = Path(frag["path"]).suffix.lower() in IMAGE_EXT
+                if image:
+                    chains.append(f"[{index}:v]trim=duration={frag['duration']:.3f},"
+                                  f"setpts=PTS-STARTPTS,scale={cfg.WIDTH}:{cfg.HEIGHT}:"
+                                  f"force_original_aspect_ratio=increase,crop={cfg.WIDTH}:{cfg.HEIGHT},"
+                                  f"fps={cfg.FPS},setsar=1[canvas{number}]")
+                    labels.append(f"[canvas{number}]")
+                    continue
+                trim = f"trim=start={f_start:.3f}:end={f_end:.3f},"
+                chains.append(
+                    f"[{index}:v]{trim}setpts=PTS-STARTPTS,"
+                    f"scale={cfg.WIDTH}:{cfg.HEIGHT}:force_original_aspect_ratio=increase,"
+                    f"crop={cfg.WIDTH}:{cfg.HEIGHT},fps={cfg.FPS},setsar=1[canvas{number}]"
+                )
+                labels.append(f"[canvas{number}]")
+            if not labels:
+                raise RuntimeError(f"В папке {cfg.BACKGROUND_DIR} нет фото/видео для фона")
+            if len(labels) == 1:
+                chains.append(f"{labels[0]}null[canvas]")
+            else:
+                chains.append("".join(labels) + f"concat=n={len(labels)}:v=1:a=0[canvas]")
+        chains.append(_center_video_chain(f"[{clip_index}:v]", start, end))
     else:
         chains.append(_video_chain("top", start, end, top_h))
         if mode == "blur":
@@ -396,17 +472,28 @@ def render_clip(job: dict) -> str:
             for number, (index, frag) in enumerate(zip(bg_indexes, backgrounds), start=1):
                 f_start = frag["start"]
                 f_end = f_start + frag["duration"]
-                chains.append(
-                    f"[{index}:v]trim=start={f_start:.3f}:end={f_end:.3f},setpts=PTS-STARTPTS,"
-                    f"scale={cfg.WIDTH}:{bottom_h}:force_original_aspect_ratio=increase,"
-                    f"crop={cfg.WIDTH}:{bottom_h},fps={cfg.FPS},setsar=1[bg{number}]"
-                )
+                image = Path(frag["path"]).suffix.lower() in IMAGE_EXT
+                if image:
+                    chains.append(
+                        f"[{index}:v]trim=duration={frag['duration']:.3f},setpts=PTS-STARTPTS,"
+                        f"scale={cfg.WIDTH}:{bottom_h}:force_original_aspect_ratio=increase,"
+                        f"crop={cfg.WIDTH}:{bottom_h},fps={cfg.FPS},setsar=1[bg{number}]"
+                    )
+                else:
+                    chains.append(
+                        f"[{index}:v]trim=start={f_start:.3f}:end={f_end:.3f},setpts=PTS-STARTPTS,"
+                        f"scale={cfg.WIDTH}:{bottom_h}:force_original_aspect_ratio=increase,"
+                        f"crop={cfg.WIDTH}:{bottom_h},fps={cfg.FPS},setsar=1[bg{number}]"
+                    )
                 labels.append(f"[bg{number}]")
                 if cfg.BACKGROUND_VOLUME > 0:
-                    chains.append(
-                        f"[{index}:a]atrim=start={f_start:.3f}:end={f_end:.3f},"
-                        f"asetpts=PTS-STARTPTS,volume={cfg.BACKGROUND_VOLUME}[bga{number}]"
-                    )
+                    if image:
+                        chains.append(f"anullsrc=r=44100:cl=stereo:d={frag['duration']:.3f}[bga{number}]")
+                    else:
+                        chains.append(
+                            f"[{index}:a]atrim=start={f_start:.3f}:end={f_end:.3f},"
+                            f"asetpts=PTS-STARTPTS,volume={cfg.BACKGROUND_VOLUME}[bga{number}]"
+                        )
                     audio_labels.append(f"[bga{number}]")
 
             if cfg.BACKGROUND_VOLUME > 0:
@@ -451,7 +538,10 @@ def render_clip(job: dict) -> str:
     else:
         chains.append(f"{audio[0]}anull[aout]")
 
-    chains.append("[base]ass=filename=sub.ass:fontsdir=.[video]")
+    ass_filter = "ass=filename=sub.ass:fontsdir=."
+    if mode in CENTER_MODES:
+        ass_filter += f",scale={cfg.WIDTH}:{cfg.HEIGHT}:flags=lanczos,setsar=1"
+    chains.append(f"[base]{ass_filter}[video]")
 
     # ---------------- рекламные вставки ----------------
     duration_out = total

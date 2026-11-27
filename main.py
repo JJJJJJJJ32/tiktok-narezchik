@@ -224,6 +224,7 @@ def _render_settings() -> dict:
     """
     names = (
         "BACKGROUND_MODE", "BACKGROUND_VOLUME", "TOP_RATIO",
+        "VIDEO_SCALE", "VIDEO_OFFSET_X", "VIDEO_OFFSET_Y",
         "MUSIC_VOLUME", "KEEP_ORIGINAL_AUDIO",
         "BANNER_ENABLED", "BANNER_DIR", "BANNER_MINUTE", "BANNER_MIN_TAIL",
         "BANNER_DURATION", "BANNER_MAX",
@@ -549,8 +550,9 @@ def process_video(video: dict, con, drive: uploader.DriveUploader,
             save_state()
             mode = getattr(cfg, "BACKGROUND_MODE", "folder")
             background_label = (
-                f"{len(data['backgrounds'])} фрагм." if mode == "folder"
-                else {"blur": "размытое видео", "black": "чёрный"}.get(mode, mode)
+                f"{len(data['backgrounds'])} фон(ов)" if mode in ("folder", "center_folder")
+                else {"blur": "размытие снизу", "center_blur": "размытый фон + видео по центру",
+                      "black": "чёрный низ"}.get(mode, mode)
             )
             ui.block(ui.OK, f"{label}: {start:.1f}–{end:.1f} с, "
                             f"слов {data['words']}, фон {background_label}")

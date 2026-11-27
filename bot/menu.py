@@ -61,6 +61,33 @@ def _open_path(path: Path) -> None:
 def _save(data: dict) -> None:
     settings.save(data)
     settings.apply(data)
+    if (cfg.BACKGROUND_MODE == "center_folder"
+            and not composer.list_backgrounds()):
+        try:
+            created = _ensure_system_background()
+            data["backgrounds_dir"] = str(created.parent)
+            settings.save(data)
+            settings.apply(data)
+        except OSError:
+            pass
+
+
+def _ensure_system_background() -> Path:
+    """Создаёт простую системную заглушку-фото, если нет пользовательских фонов."""
+    folder = Path(cfg.BACKGROUND_DIR)
+    folder.mkdir(parents=True, exist_ok=True)
+    candidates = sorted(p for p in folder.iterdir()
+                        if p.suffix.lower() in composer.BACKGROUND_EXT)
+    if candidates:
+        return candidates[0]
+
+    import shutil
+
+    bundled = Path(__file__).resolve().parents[1] / "backgrounds" / "default_background.jpg"
+    target = folder / "default_background.jpg"
+    if bundled.exists() and bundled.resolve() != target.resolve():
+        shutil.copyfile(bundled, target)
+    return target
 
 
 # ---------------------------------------------------------------- запуск
@@ -228,11 +255,13 @@ def _bot_menu(index: int) -> None:
 
 def _mode_title() -> str:
     return {
+        "center_folder": "видео по центру + фото/видео на весь фон",
+        "center_blur": "видео по центру + размытая копия на фоне",
         "width": "на всю ширину + чёрные поля",
-        "crop": "на весь кадр с обрезкой",
-        "folder": "сверху видео, снизу фон",
-        "blur": "сверху видео, снизу размытие",
-        "black": "сверху видео, снизу чёрный",
+        "crop": "заполнить кадр (края обрезаются)",
+        "folder": "старый стиль: видео сверху, фон снизу",
+        "blur": "старый стиль: видео сверху, размытие снизу",
+        "black": "старый стиль: видео сверху, чёрный низ",
     }.get(cfg.BACKGROUND_MODE, cfg.BACKGROUND_MODE)
 
 
@@ -422,46 +451,59 @@ def _backgrounds() -> None:
         _clear()
         ui.banner("Фон и кадр")
         ui.info(f"сейчас: {_mode_title()}")
+        ui.note("Рекомендуемые стили: видео целиком по центру, фон заполняет экран.")
         ui.blank()
-        ui.choice(1, "ВИДЕО НА ВСЮ ШИРИНУ + ЧЁРНЫЕ ПОЛЯ", "как в примере")
-        ui.choice(2, "ВИДЕО НА ВЕСЬ КАДР С ОБРЕЗКОЙ", "без полей, 9:16 целиком")
-        ui.choice(3, "СВЕРХУ ВИДЕО, СНИЗУ ФОН ИЗ ПАПКИ")
-        ui.choice(4, "СВЕРХУ ВИДЕО, СНИЗУ РАЗМЫТИЕ")
-        ui.choice(5, "СВЕРХУ ВИДЕО, СНИЗУ ЧЁРНЫЙ")
-        ui.choice(6, "СМЕНИТЬ ПАПКУ ФОНОВ")
+        ui.choice(1, "ЦЕНТР + РАЗМЫТЫЙ ФОН", "рекомендуемый: боковые/верхние поля — размытие этого видео")
+        ui.choice(2, "ЦЕНТР + ФОН ИЗ МОЕЙ ПАПКИ", "фото/видео из backgrounds/ на весь экран")
+        ui.choice(3, "НА ВСЮ ШИРИНУ + ЧЁРНЫЕ ПОЛЯ", "без обрезки, старый простой стиль")
+        ui.choice(4, "ЗАПОЛНИТЬ КАДР С ОБРЕЗКОЙ", "кадр 9:16, края исходника могут обрезаться")
+        ui.choice(5, "СТАРЫЕ: ВИДЕО СВЕРХУ, ФОН СНИЗУ")
+        ui.choice(6, "ПАПКА С ФОНАМИ", cfg.BACKGROUND_DIR)
         ui.choice(0, "НАЗАД")
 
         answer = _ask()
         if answer == "1":
-            data["background_mode"] = "width"
+            data["background_mode"] = "center_blur"
             _save(data)
-            ui.ok("Готово: видео на всю ширину, сверху и снизу чёрные поля")
+            ui.ok("Готово: видео будет по центру, вокруг — размытая копия на весь экран")
             time.sleep(1.0)
         elif answer == "2":
+            data["background_mode"] = "center_folder"
+            _save(data)
+            settings.apply(data)
+            files = composer.list_backgrounds()
+            if not files:
+                try:
+                    created = _ensure_system_background()
+                    data["backgrounds_dir"] = str(created.parent)
+                    _save(data)
+                    settings.apply(data)
+                    files = composer.list_backgrounds()
+                except OSError as e:
+                    ui.warn(f"Не смог создать системный фон: {e}")
+            ui.ok(f"Готово: центр + фон из {cfg.BACKGROUND_DIR} ({len(files)} фото/видео)")
+            if not files:
+                ui.warn("Добавьте фото или видео в папку backgrounds")
+            time.sleep(1.2)
+        elif answer == "3":
+            data["background_mode"] = "width"
+            _save(data)
+            ui.ok("Готово: видео на всю ширину, чёрные поля сверху и снизу")
+            time.sleep(1.0)
+        elif answer == "4":
             data["background_mode"] = "crop"
             _save(data)
-            ui.ok("Готово: видео заполняет весь кадр, края обрезаются")
+            ui.ok("Готово: кадр заполнен, но края исходного видео обрезаются")
             time.sleep(1.0)
-        elif answer == "3":
+        elif answer == "5":
             data["background_mode"] = "folder"
             _save(data)
+            settings.apply(data)
             files = composer.list_backgrounds()
-            ui.ok(f"Готово: беру фоны из {cfg.BACKGROUND_DIR} ({len(files)} файлов)")
-            if not files:
-                ui.warn("Папка пуста — положите туда видео или выберите другой вариант")
-            time.sleep(1.2)
-        elif answer == "4":
-            data["background_mode"] = "blur"
-            _save(data)
-            ui.ok("Готово: низ будет размытой копией видео")
-            time.sleep(0.8)
-        elif answer == "5":
-            data["background_mode"] = "black"
-            _save(data)
-            ui.ok("Готово: нижняя половина будет чёрной")
-            time.sleep(0.8)
+            ui.ok(f"Старый стиль: фон снизу ({len(files)} фото/видео)")
+            time.sleep(1.0)
         elif answer == "6":
-            folder = _ask("Папка с фонами", cfg.BACKGROUND_DIR)
+            folder = _ask("Папка с фото/видео для фона", cfg.BACKGROUND_DIR)
             if folder:
                 data["backgrounds_dir"] = folder
                 _save(data)
@@ -474,19 +516,55 @@ def _backgrounds() -> None:
 def _layout() -> None:
     while True:
         data = settings.load()
+        settings.apply(data)
         _clear()
         ui.banner("Размер и расположение")
-        ui.info(f"сверху {round(cfg.TOP_RATIO * 100)} %, "
-                f"клип {cfg.CLIP_DURATION:.0f} с, шрифт {cfg.FONT_SIZE}")
+        ui.info(f"стиль: {_mode_title()} · видео {round(cfg.VIDEO_SCALE * 100)} % "
+                f"· сдвиг X {round(cfg.VIDEO_OFFSET_X * 100)} % "
+                f"· сдвиг Y {round(cfg.VIDEO_OFFSET_Y * 100)} %")
+        ui.note("Настройки масштаба и сдвига работают для двух стилей «ЦЕНТР + …».")
         ui.blank()
-        ui.choice(1, "ВЫСОТА ВИДЕО")
-        ui.choice(2, "ДЛИНА КЛИПА")
-        ui.choice(3, "РАЗМЕР СУБТИТРОВ")
+        ui.choice(1, "РАЗМЕР ЦЕНТРАЛЬНОГО ВИДЕО", f"{round(cfg.VIDEO_SCALE * 100)} %")
+        ui.choice(2, "СДВИГ ВЛЕВО / ВПРАВО", f"{round(cfg.VIDEO_OFFSET_X * 100)} %")
+        ui.choice(3, "СДВИГ ВВЕРХ / ВНИЗ", f"{round(cfg.VIDEO_OFFSET_Y * 100)} %")
+        ui.choice(4, "ВЫСОТА ВИДЕО (старые стили сверху)", f"{round(cfg.TOP_RATIO * 100)} %")
+        ui.choice(5, "ДЛИНА КЛИПА", f"{cfg.CLIP_DURATION:.0f} с")
+        ui.choice(6, "РАЗМЕР СУБТИТРОВ", str(cfg.FONT_SIZE))
+        ui.choice(7, "СБРОСИТЬ РАСПОЛОЖЕНИЕ", "рекомендуемые 82 %, без сдвига")
         ui.choice(0, "НАЗАД")
 
         answer = _ask()
         if answer == "1":
-            value = _ask("Процентов под видео сверху", str(round(cfg.TOP_RATIO * 100)))
+            value = _ask("Размер видео в процентах (35–100)", str(round(cfg.VIDEO_SCALE * 100)))
+            try:
+                number = float(value.replace(",", "."))
+            except ValueError:
+                number = -1
+            if 35 <= number <= 100:
+                data["video_scale"] = number / 100
+                _save(data)
+                ui.ok(f"Центральное видео: {number:g} %")
+            else:
+                ui.warn("Введите число от 35 до 100, например 82")
+            time.sleep(0.9)
+        elif answer in ("2", "3"):
+            key = "video_offset_x" if answer == "2" else "video_offset_y"
+            axis = "по горизонтали: минус — влево, плюс — вправо" if answer == "2" else "по вертикали: минус — вверх, плюс — вниз"
+            current = cfg.VIDEO_OFFSET_X if answer == "2" else cfg.VIDEO_OFFSET_Y
+            value = _ask(f"Сдвиг в процентах ({axis}, от -25 до 25)", f"{current * 100:g}")
+            try:
+                number = float(value.replace(",", "."))
+            except ValueError:
+                number = -100
+            if -25 <= number <= 25:
+                data[key] = number / 100
+                _save(data)
+                ui.ok(f"Сдвиг: {number:g} %")
+            else:
+                ui.warn("Введите число от -25 до 25; 0 — ровно по центру")
+            time.sleep(0.9)
+        elif answer == "4":
+            value = _ask("Высота верхнего видео в процентах (20–80)", str(round(cfg.TOP_RATIO * 100)))
             if value.isdigit() and 20 <= int(value) <= 80:
                 data["top_ratio"] = int(value) / 100
                 _save(data)
@@ -494,7 +572,7 @@ def _layout() -> None:
             else:
                 ui.warn("Нужно число от 20 до 80")
             time.sleep(0.9)
-        elif answer == "2":
+        elif answer == "5":
             value = _ask("Длина клипа, секунд", str(round(cfg.CLIP_DURATION)))
             if value.isdigit() and 10 <= int(value) <= 120:
                 data["clip_duration"] = int(value)
@@ -503,7 +581,7 @@ def _layout() -> None:
             else:
                 ui.warn("Нужно число от 10 до 120")
             time.sleep(0.9)
-        elif answer == "3":
+        elif answer == "6":
             value = _ask("Размер шрифта", str(cfg.FONT_SIZE))
             if value.isdigit() and 40 <= int(value) <= 160:
                 data["font_size"] = int(value)
@@ -511,6 +589,12 @@ def _layout() -> None:
                 ui.ok(f"Размер субтитров: {value}")
             else:
                 ui.warn("Нужно число от 40 до 160")
+            time.sleep(0.9)
+        elif answer == "7":
+            data.update({"video_scale": 0.82, "video_offset_x": 0.0,
+                         "video_offset_y": 0.0, "top_ratio": 0.5})
+            _save(data)
+            ui.ok("Расположение сброшено: видео 82 %, точно по центру")
             time.sleep(0.9)
         elif answer in ("0", ""):
             return
@@ -835,11 +919,11 @@ def _diagnostics() -> None:
         ui.fail(f"нет шрифта {cfg.FONT_FILE}")
         problems.append("шрифт")
     backgrounds = composer.list_backgrounds()
-    if cfg.BACKGROUND_MODE == "folder":
+    if cfg.BACKGROUND_MODE in ("folder", "center_folder"):
         if backgrounds:
-            ui.ok(f"фоновых видео: {len(backgrounds)}")
+            ui.ok(f"фото/видео для фона: {len(backgrounds)}")
         else:
-            ui.fail(f"в {cfg.BACKGROUND_DIR} нет видео")
+            ui.fail(f"в {cfg.BACKGROUND_DIR} нет фото/видео")
             problems.append("фоны")
     else:
         ui.info(f"фон: {_mode_title()} — файлы не нужны")

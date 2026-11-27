@@ -18,6 +18,7 @@ settings.json
 # тяжёлые медиа: у каждого свои
 backgrounds/*
 !backgrounds/.gitkeep
+!backgrounds/default_background.jpg
 music/*
 !music/.gitkeep
 banners/*

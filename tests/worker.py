@@ -94,6 +94,34 @@ def main() -> None:
     red = mean_red(frame, 500)
     assert red > 24, f"настройки не дошли до процесса рендера: y=500 красный={red}"
     print(f"настройки в процессе применены: y=500 красный={red}")
+
+    # У каждого дочернего процесса отдельный cfg: тестируем центр+размытие.
+    centered = WORK / "centered.mp4"
+    centered_job = {
+        "clip_path": str(clip), "start": 0.0, "end": 2.0,
+        "backgrounds": [], "ass_path": str(ass), "out_path": str(centered),
+        "settings": {"BACKGROUND_MODE": "center_blur", "VIDEO_SCALE": 0.6,
+                     "VIDEO_OFFSET_X": 0.0, "VIDEO_OFFSET_Y": 0.0},
+    }
+    with ProcessPoolExecutor(max_workers=1) as pool:
+        pool.submit(render, centered_job).result()
+    assert composer.probe_size(centered) == (cfg.WIDTH, cfg.HEIGHT)
+    print("стиль по центру+размытие работает во втором процессе")
+
+    # Фоновая картинка из репозитория тоже должна работать без личных медиа.
+    photo = ROOT / "backgrounds" / "default_background.jpg"
+    photo_out = WORK / "centered_photo.mp4"
+    photo_job = {
+        **centered_job,
+        "out_path": str(photo_out),
+        "backgrounds": [{"path": str(photo), "start": 0.0, "duration": 2.0}],
+        "settings": {"BACKGROUND_MODE": "center_folder", "VIDEO_SCALE": 0.6,
+                     "VIDEO_OFFSET_X": 0.0, "VIDEO_OFFSET_Y": 0.0},
+    }
+    with ProcessPoolExecutor(max_workers=1) as pool:
+        pool.submit(render, photo_job).result()
+    assert composer.probe_size(photo_out) == (cfg.WIDTH, cfg.HEIGHT)
+    print("стиль по центру+комплектный фон-фото работает")
     print("ВСЁ ОК")
 
 

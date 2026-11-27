@@ -57,6 +57,9 @@ def defaults() -> dict:
         "background_mode": cfg.BACKGROUND_MODE,
         "backgrounds_dir": cfg.BACKGROUND_DIR,
         "top_ratio": cfg.TOP_RATIO,
+        "video_scale": cfg.VIDEO_SCALE,
+        "video_offset_x": cfg.VIDEO_OFFSET_X,
+        "video_offset_y": cfg.VIDEO_OFFSET_Y,
         "font_size": cfg.FONT_SIZE,
         "clip_duration": cfg.CLIP_DURATION,
         "delete_after_upload": cfg.DELETE_LOCAL_AFTER_UPLOAD,
@@ -80,10 +83,12 @@ def defaults() -> dict:
 
 def load() -> dict:
     data = defaults()
+    saved: dict = {}
     if FILE.exists():
         try:
-            saved = json.loads(FILE.read_text(encoding="utf-8"))
-            if isinstance(saved, dict):
+            raw = json.loads(FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                saved = raw
                 for key, value in saved.items():
                     if key == "bots" and isinstance(value, list) and value:
                         bots = [_bot(bot, i) for i, bot in enumerate(value)
@@ -94,6 +99,20 @@ def load() -> dict:
                         data[key] = value
         except Exception as e:
             log.warning("Не смог прочитать settings.json (%s), беру настройки по умолчанию", e)
+    # Старым профилям с folder предлагаем прежнюю задумку: центральное видео,
+    # фон на весь экран. Папку пользователя с фото/роликами сохраняем.
+    if data.get("background_mode") == "folder" and "video_scale" not in saved:
+        data["background_mode"] = "center_folder"
+    for key, value in (("video_scale", cfg.VIDEO_SCALE),
+                       ("video_offset_x", cfg.VIDEO_OFFSET_X),
+                       ("video_offset_y", cfg.VIDEO_OFFSET_Y)):
+        if data.get(key) is None:
+            data[key] = value
+    if data.get("background_mode") == "center_folder":
+        configured = Path(str(data.get("backgrounds_dir") or cfg.BACKGROUND_DIR))
+        bundled = Path(__file__).resolve().parents[1] / "backgrounds"
+        if not configured.exists() and bundled.exists():
+            data["backgrounds_dir"] = str(bundled)
     return data
 
 
@@ -108,7 +127,13 @@ def apply(data: dict, bot: dict | None = None) -> None:
     """
     cfg.BACKGROUND_MODE = str(data.get("background_mode", cfg.BACKGROUND_MODE))
     cfg.BACKGROUND_DIR = str(data.get("backgrounds_dir", cfg.BACKGROUND_DIR))
-    cfg.TOP_RATIO = float(data.get("top_ratio", cfg.TOP_RATIO))
+    cfg.TOP_RATIO = min(0.8, max(0.2, float(data.get("top_ratio", cfg.TOP_RATIO))))
+    cfg.VIDEO_SCALE = min(1.0, max(0.35, float(
+        data.get("video_scale", cfg.VIDEO_SCALE))))
+    cfg.VIDEO_OFFSET_X = min(0.25, max(-0.25, float(
+        data.get("video_offset_x", cfg.VIDEO_OFFSET_X))))
+    cfg.VIDEO_OFFSET_Y = min(0.25, max(-0.25, float(
+        data.get("video_offset_y", cfg.VIDEO_OFFSET_Y))))
     cfg.FONT_SIZE = int(data.get("font_size", cfg.FONT_SIZE))
     cfg.CLIP_DURATION = float(data.get("clip_duration", cfg.CLIP_DURATION))
     cfg.DELETE_LOCAL_AFTER_UPLOAD = bool(

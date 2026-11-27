@@ -104,11 +104,25 @@ def check_full_frame_chains():
 def check_pick_backgrounds_skipped():
     old = cfg.BACKGROUND_MODE
     try:
-        for mode in ("width", "crop", "blur", "black"):
+        for mode in ("width", "crop", "center_blur", "blur", "black"):
             cfg.BACKGROUND_MODE = mode
             assert composer.pick_backgrounds(30.0) == [], mode
     finally:
         cfg.BACKGROUND_MODE = old
+
+
+def check_center_layout_chain():
+    old = (cfg.VIDEO_SCALE, cfg.VIDEO_OFFSET_X, cfg.VIDEO_OFFSET_Y)
+    try:
+        cfg.VIDEO_SCALE = 0.8
+        cfg.VIDEO_OFFSET_X = -0.1
+        cfg.VIDEO_OFFSET_Y = 0.05
+        chain = composer._center_video_chain("[0:v]", 1.0, 4.0)
+        assert "scale=w='trunc(min(864/iw,1920/ih)*iw/2)*2'" in chain, chain
+        assert "overlay=x='(W-w)/2-108.0':y='(H-h)/2+96.0'" in chain, chain
+        assert "force_original_aspect_ratio" not in chain
+    finally:
+        cfg.VIDEO_SCALE, cfg.VIDEO_OFFSET_X, cfg.VIDEO_OFFSET_Y = old
 
 
 def main():
@@ -119,6 +133,7 @@ def main():
     check_caption_other_modes()
     check_full_frame_chains()
     check_pick_backgrounds_skipped()
+    check_center_layout_chain()
     print("ВСЁ ОК")
 
 
